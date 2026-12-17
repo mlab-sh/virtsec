@@ -97,8 +97,12 @@ jobs:
       # bytes must be inside the virtsec binary.
       - name: Check the embedded BPF object
         run: |
-          OBJ=$(ls target/${{ matrix.target }}/release/build/virtsec-*/out/virtsec-bpf | head -1)
-          file "$OBJ" | tee /dev/stderr | grep -q 'eBPF'
+          # find: cargo's build-dir layout moved to build/<pkg>/<hash>/out.
+          OBJ=$(find target/${{ matrix.target }}/release/build -path '*virtsec*/out/virtsec-bpf' | head -1)
+          test -n "$OBJ"
+          DESC=$(file "$OBJ")
+          echo "$DESC"
+          grep -q 'eBPF' <<<"$DESC"
           python3 - "$OBJ" "target/${{ matrix.target }}/release/virtsec" <<'PY'
           import sys
           obj, binary = (open(p, 'rb').read() for p in sys.argv[1:3])
