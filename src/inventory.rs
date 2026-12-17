@@ -356,6 +356,20 @@ const PVE_CPES: &[(&str, &str)] = &[
     ("pve-manager", "a:proxmox:virtual_environment"),
 ];
 
+/// A PVE package matched by its upstream CPE, minus the CVEs its changelog
+/// names as fixed: Proxmox backports them without bumping the upstream version.
+fn pve_upstream(p: &mut Package, changelog: &str) {
+    if let Some((_, cpe)) = PVE_CPES.iter().find(|(n, _)| *n == p.name) {
+        p.coordinate = Some(Coordinate::Cpe {
+            cpe: format!(
+                "cpe:2.3:{cpe}:{}:*:*:*:*:*:*:*",
+                upstream_version(&p.version)
+            ),
+        });
+        p.backported = changelog_cves(changelog);
+    }
+}
+
 /// `1:10.0.2-4` → `10.0.2`.
 fn upstream_version(v: &str) -> &str {
     let v = v.split_once(':').map_or(v, |(_, v)| v);
@@ -374,13 +388,9 @@ pub fn host_inventory(host_pids: &[u32], match_kernel: bool) -> Inventory {
     let kernel_file = format!("/boot/vmlinuz-{}", release.trim());
     let mut kernel_note = None;
     for p in packages.iter_mut().filter(|p| p.kind == PackageKind::Os) {
-        if let Some((_, cpe)) = PVE_CPES.iter().find(|(n, _)| *n == p.name) {
-            p.coordinate = Some(Coordinate::Cpe {
-                cpe: format!(
-                    "cpe:2.3:{cpe}:{}:*:*:*:*:*:*:*",
-                    upstream_version(&p.version)
-                ),
-            });
+        if PVE_CPES.iter().any(|(n, _)| *n == p.name) {
+            let changelog = package_changelog(&p.name);
+            pve_upstream(p, &changelog);
         }
         if p.files.contains(&kernel_file) {
             p.reachability = Reachability::Loaded;
@@ -389,7 +399,7 @@ pub fn host_inventory(host_pids: &[u32], match_kernel: bool) -> Inventory {
                 cpe: format!("cpe:2.3:o:linux:linux_kernel:{upstream}:*:*:*:*:*:*:*"),
             });
             if match_kernel {
-                let changelog = kernel_changelog(&p.name);
+                let changelog = package_changelog(&p.name);
                 p.backported = changelog_cves(&changelog);
                 kernel_note = Some(format!(
                     "kernel matched by its upstream version {upstream} (NVD CPE){}; the {} CVEs its changelog names as fixed are not reported, other backports are not known",
@@ -417,9 +427,9 @@ pub fn host_inventory(host_pids: &[u32], match_kernel: bool) -> Inventory {
     }
 }
 
-/// The kernel package's changelog (`changelog.gz` for `-signed`, else
+/// A package's changelog (`changelog.gz`, e.g. the kernel's `-signed`, else
 /// `changelog.Debian.gz`), empty when unreadable.
-fn kernel_changelog(package: &str) -> String {
+fn package_changelog(package: &str) -> String {
     use std::io::Read;
     let doc = Path::new("/usr/share/doc").join(package);
     ["changelog.gz", "changelog.Debian.gz"]
@@ -578,6 +588,24 @@ mod tests {
         assert_eq!(changelog_cves(log), ["CVE-2026-1234", "CVE-2026-31431"]);
         assert_eq!(ubuntu_base(log).as_deref(), Some("Ubuntu-7.0.0-18.18"));
         assert_eq!(ubuntu_base("nothing"), None);
+    }
+
+    #[test]
+    fn pve_packages_drop_changelog_backports() {
+        let mut p = Package::new(
+            "pve-qemu-kvm",
+            "10.0.2-4",
+            PackageKind::Os,
+            "pkg:deb/x".into(),
+        );
+        pve_upstream(
+            &mut p,
+            "pve-qemu-kvm (10.0.2-4)\n * backport fix for CVE-2025-12345\n",
+        );
+        assert!(
+            matches!(&p.coordinate, Some(Coordinate::Cpe { cpe }) if cpe == "cpe:2.3:a:qemu:qemu:10.0.2:*:*:*:*:*:*:*")
+        );
+        assert_eq!(p.backported, ["CVE-2025-12345"]);
     }
 
     #[test]
